@@ -1,0 +1,62 @@
+use std::path::PathBuf;
+
+use anyhow::{Context as _, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::capture::Source;
+use crate::hotkey;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub source: Source,
+    /// In `global_hotkey` syntax, e.g. `control+alt+KeyR`.
+    pub hotkey: String,
+    pub folder: PathBuf,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let music = dirs::audio_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        Self {
+            source: Source::default(),
+            hotkey: hotkey::DEFAULT.into(),
+            folder: music.join("Earshot"),
+        }
+    }
+}
+
+impl Settings {
+    /// Falls back to defaults if the file is missing or broken.
+    pub fn load() -> Self {
+        let Some(path) = file() else {
+            return Self::default();
+        };
+        match std::fs::read_to_string(&path) {
+            Ok(text) => toml::from_str(&text).unwrap_or_else(|err| {
+                log::warn!("ignoring broken {}: {err}", path.display());
+                Self::default()
+            }),
+            Err(_) => Self::default(),
+        }
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let path = file().context("no config directory")?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, toml::to_string_pretty(self)?)
+            .with_context(|| format!("can't write {}", path.display()))
+    }
+}
+
+pub fn app_dir() -> Option<PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("Earshot"))
+}
+
+fn file() -> Option<PathBuf> {
+    app_dir().map(|dir| dir.join("settings.toml"))
+}
