@@ -100,11 +100,8 @@ pub fn run(
 
             let audio = &packet.bytes[placement.skip as usize * bytes_per_frame..];
             samples.clear();
-            samples.extend(
-                audio
-                    .chunks_exact(4)
-                    .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
-            );
+            let (floats, _) = audio.as_chunks::<4>();
+            samples.extend(floats.iter().map(|&bytes| f32::from_le_bytes(bytes)));
             stats.report_peak(samples.iter().fold(0.0, |peak, s| s.abs().max(peak)));
             sink.write(&samples)?;
         };
