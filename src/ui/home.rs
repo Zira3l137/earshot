@@ -255,6 +255,15 @@ impl Panel {
                 )
             })
             .child(divider(theme))
+            .child(row(
+                "Format",
+                div()
+                    .text_xs()
+                    .text_color(theme.muted)
+                    .child(c.settings.output.summary()),
+                theme,
+            ))
+            .child(divider(theme))
             .child(row("Saves to", folder, theme))
     }
 

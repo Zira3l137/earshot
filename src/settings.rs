@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::capture::encode::Output;
 use crate::capture::{AppChoice, DeviceChoice, Target};
 use crate::hotkey;
 use crate::theme::Appearance;
@@ -16,6 +17,7 @@ pub struct Settings {
     /// In `global_hotkey` syntax, e.g. `control+alt+KeyR`.
     pub hotkey: String,
     pub folder: PathBuf,
+    pub output: Output,
     /// The close button hides the window instead of quitting.
     pub close_to_tray: bool,
     pub appearance: Appearance,
@@ -31,6 +33,7 @@ impl Default for Settings {
             app: None,
             hotkey: hotkey::DEFAULT.into(),
             folder: music.join("Earshot"),
+            output: Output::default(),
             close_to_tray: true,
             appearance: Appearance::default(),
         }

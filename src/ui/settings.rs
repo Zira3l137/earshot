@@ -6,6 +6,9 @@ use super::Panel;
 use super::widgets::{Item, button, card, divider, dropdown, icon_button, row, section, toggle};
 use crate::app::Controller;
 use crate::assets::icons;
+use crate::capture::encode::{
+    BitDepth, Channels, Format, MP3_BITRATES, OGG_QUALITIES, Output, SampleRate,
+};
 use crate::theme::{Accent, Backdrop, Mode, Theme};
 
 impl Panel {
@@ -28,6 +31,8 @@ impl Panel {
             .pb_4()
             .child(section("General", theme))
             .child(self.general(c, theme, cx))
+            .child(section("Output", theme))
+            .child(self.output(c, theme, cx))
             .child(section("Hotkey", theme))
             .child(self.hotkey(c, theme, cx))
             .child(section("Appearance", theme))
@@ -83,6 +88,138 @@ impl Panel {
             ))
             .child(divider(theme))
             .child(row("Save recordings to", folder, theme))
+    }
+
+    fn output(&self, c: &Controller, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
+        let output = c.settings.output;
+        let recording = c.is_recording();
+        let update = |change: fn(&mut Output, usize)| {
+            move |this: &mut Panel, index: usize, _: &mut Window, cx: &mut Context<Panel>| {
+                this.controller.update(cx, |c, cx| {
+                    let mut output = c.settings.output;
+                    change(&mut output, index);
+                    c.set_output(output, cx);
+                });
+            }
+        };
+
+        let format = dropdown(
+            "format",
+            output.format.label(),
+            Format::ALL
+                .iter()
+                .map(|f| Item::new(f.label(), *f == output.format).detail(f.detail()))
+                .collect(),
+            !recording,
+            self,
+            theme,
+            cx,
+            update(|output, index| output.format = Format::ALL[index]),
+        );
+
+        let quality = match output.format {
+            Format::Wav | Format::Flac => {
+                let depths = BitDepth::options(output.format);
+                let current = output.bit_depth.for_format(output.format);
+                dropdown(
+                    "quality",
+                    current.label(),
+                    depths
+                        .iter()
+                        .map(|depth| Item::new(depth.label(), *depth == current))
+                        .collect(),
+                    !recording,
+                    self,
+                    theme,
+                    cx,
+                    move |this, index, _, cx| {
+                        let depth = depths[index];
+                        this.controller.update(cx, |c, cx| {
+                            let mut output = c.settings.output;
+                            output.bit_depth = depth;
+                            c.set_output(output, cx);
+                        });
+                    },
+                )
+            }
+            Format::Mp3 => dropdown(
+                "quality",
+                format!("{} kbit/s", output.mp3_bitrate),
+                MP3_BITRATES
+                    .iter()
+                    .map(|kbps| Item::new(format!("{kbps} kbit/s"), *kbps == output.mp3_bitrate))
+                    .collect(),
+                !recording,
+                self,
+                theme,
+                cx,
+                update(|output, index| output.mp3_bitrate = MP3_BITRATES[index]),
+            ),
+            Format::Ogg => dropdown(
+                "quality",
+                format!("Quality {}", output.ogg_quality),
+                OGG_QUALITIES
+                    .iter()
+                    .map(|(q, rate)| {
+                        Item::new(format!("Quality {q}"), *q == output.ogg_quality).detail(*rate)
+                    })
+                    .collect(),
+                !recording,
+                self,
+                theme,
+                cx,
+                update(|output, index| output.ogg_quality = OGG_QUALITIES[index].0),
+            ),
+        };
+
+        let sample_rate = dropdown(
+            "sample-rate",
+            output.sample_rate.label(),
+            SampleRate::ALL
+                .iter()
+                .map(|rate| {
+                    let item = Item::new(rate.label(), *rate == output.sample_rate);
+                    match (rate, output.format) {
+                        (SampleRate::Hz96000, Format::Mp3) => item.detail("MP3 records at 48 kHz"),
+                        (SampleRate::Device, _) => item.detail("No resampling"),
+                        _ => item,
+                    }
+                })
+                .collect(),
+            !recording,
+            self,
+            theme,
+            cx,
+            update(|output, index| output.sample_rate = SampleRate::ALL[index]),
+        );
+
+        let channels = dropdown(
+            "channels",
+            output.channels.label(),
+            Channels::ALL
+                .iter()
+                .map(|ch| Item::new(ch.label(), *ch == output.channels))
+                .collect(),
+            !recording,
+            self,
+            theme,
+            cx,
+            update(|output, index| output.channels = Channels::ALL[index]),
+        );
+
+        let quality_label = match output.format {
+            Format::Wav | Format::Flac => "Bit depth",
+            Format::Mp3 => "Bitrate",
+            Format::Ogg => "Quality",
+        };
+        card(theme)
+            .child(row("Format", format, theme))
+            .child(divider(theme))
+            .child(row(quality_label, quality, theme))
+            .child(divider(theme))
+            .child(row("Sample rate", sample_rate, theme))
+            .child(divider(theme))
+            .child(row("Channels", channels, theme))
     }
 
     fn hotkey(&self, c: &Controller, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {

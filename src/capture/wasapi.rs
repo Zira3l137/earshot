@@ -20,8 +20,8 @@ use wasapi::{
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
+use super::encode::{self, Output, Spec};
 use super::timeline::{HNS_PER_SEC, Timeline};
-use super::wav::{CHANNELS, WavSink};
 use super::{AppInfo, DeviceChoice, DeviceInfo, Flow, Stats, Target, app_name_from_exe, process};
 
 const POLL: Duration = Duration::from_millis(10);
@@ -32,24 +32,39 @@ const RETRY: Duration = Duration::from_millis(500);
 /// A loop iteration this late means the PC was asleep.
 const SUSPEND_HNS: u64 = 2 * HNS_PER_SEC;
 const MAX_STAMP_SKEW_HNS: u64 = 5 * HNS_PER_SEC;
-const BYTES_PER_FRAME: usize = CHANNELS as usize * 4;
 
-pub fn run(target: &Target, path: &Path, stop: &AtomicBool, stats: &Stats) -> Result<()> {
+pub fn run(
+    target: &Target,
+    output: Output,
+    path: &Path,
+    stop: &AtomicBool,
+    stats: &Stats,
+) -> Result<()> {
     init_com()?;
     let enumerator = DeviceEnumerator::new()?;
 
-    // The file keeps the first device's rate. Later devices are converted to it.
-    let rate = native_rate(&enumerator, target)?;
+    // WASAPI converts the device's audio to this format: rate, channel count
+    // and sample type. Devices opened later are converted to it too.
+    let rate = output.rate(native_rate(&enumerator, target)?);
+    let channels = output.channels.count();
     let format = WaveFormat::new(
         32,
         32,
         SampleType::Float,
         rate as usize,
-        usize::from(CHANNELS),
+        usize::from(channels),
         None,
     );
+    let bytes_per_frame = usize::from(channels) * 4;
     let mut stream = Stream::open(&enumerator, target, &format)?;
-    let mut sink = WavSink::create(path, rate)?;
+    let mut sink = encode::create(
+        path,
+        Spec {
+            output,
+            rate,
+            channels,
+        },
+    )?;
 
     let mut timeline = Timeline::new(rate, now_hns());
     let mut last_iteration = now_hns();
@@ -79,7 +94,7 @@ pub fn run(target: &Target, path: &Path, stop: &AtomicBool, stats: &Stats) -> Re
             let placement = timeline.place(start, packet.frames);
             sink.write_silence(placement.silence)?;
 
-            let audio = &packet.bytes[placement.skip as usize * BYTES_PER_FRAME..];
+            let audio = &packet.bytes[placement.skip as usize * bytes_per_frame..];
             samples.clear();
             samples.extend(
                 audio
@@ -113,7 +128,7 @@ pub fn run(target: &Target, path: &Path, stop: &AtomicBool, stats: &Stats) -> Re
         }
 
         if sink.is_full() {
-            log::warn!("WAV size limit reached, stopping");
+            log::warn!("file size limit reached, stopping");
             break;
         }
         sink.flush_if_due()?;
@@ -200,6 +215,7 @@ struct Stream {
     event: Option<Handle>,
     /// Set when following the default device: the flow and the device in use.
     follows_default: Option<(Flow, String)>,
+    bytes_per_frame: usize,
     bytes: Vec<u8>,
 }
 
@@ -247,6 +263,7 @@ impl Stream {
             capture,
             event,
             follows_default,
+            bytes_per_frame: format.get_blockalign() as usize,
             bytes: Vec::new(),
         })
     }
@@ -298,13 +315,13 @@ impl Stream {
         if frames == 0 {
             return Ok(None);
         }
-        self.bytes.resize(frames as usize * BYTES_PER_FRAME, 0);
+        self.bytes.resize(frames as usize * self.bytes_per_frame, 0);
         let (frames, info) = self.capture.read_from_device(&mut self.bytes)?;
         if frames == 0 {
             return Ok(None);
         }
         Ok(Some(Packet {
-            bytes: &self.bytes[..frames as usize * BYTES_PER_FRAME],
+            bytes: &self.bytes[..frames as usize * self.bytes_per_frame],
             frames,
             info,
         }))

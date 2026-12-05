@@ -11,6 +11,7 @@ use gpui::{
     WeakEntity, WindowBounds, WindowOptions, px, size,
 };
 
+use crate::capture::encode::Output;
 use crate::capture::{self, AppChoice, AppInfo, DeviceChoice, DeviceInfo, Recording};
 use crate::hotkey::{self, Binding};
 use crate::platform;
@@ -159,8 +160,9 @@ impl Controller {
         self.error = None;
         let target = self.settings.target();
         self.recording_label = target.label().into();
-        let started = capture::next_path(&self.settings.folder)
-            .and_then(|path| Recording::start(target, path));
+        let output = self.settings.output;
+        let started = capture::next_path(&self.settings.folder, output.format.extension())
+            .and_then(|path| Recording::start(target, output, path));
         match started {
             Ok(recording) => self.recording = Some(recording),
             Err(err) => {
@@ -277,6 +279,12 @@ impl Controller {
 
     pub fn set_close_to_tray(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.settings.close_to_tray = enabled;
+        self.save();
+        cx.notify();
+    }
+
+    pub fn set_output(&mut self, output: Output, cx: &mut Context<Self>) {
+        self.settings.output = output;
         self.save();
         cx.notify();
     }

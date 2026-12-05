@@ -1,7 +1,7 @@
 //! Audio capture. Each recording runs on its own thread and writes straight to disk.
 
+pub mod encode;
 mod timeline;
-mod wav;
 
 #[cfg(windows)]
 #[path = "wasapi.rs"]
@@ -12,11 +12,11 @@ mod process;
 
 #[cfg(not(windows))]
 mod backend {
-    use super::{AppInfo, DeviceInfo, Stats, Target};
+    use super::{AppInfo, DeviceInfo, Stats, Target, encode::Output};
     use std::path::Path;
     use std::sync::atomic::AtomicBool;
 
-    pub fn run(_: &Target, _: &Path, _: &AtomicBool, _: &Stats) -> anyhow::Result<()> {
+    pub fn run(_: &Target, _: Output, _: &Path, _: &AtomicBool, _: &Stats) -> anyhow::Result<()> {
         anyhow::bail!("audio capture is only implemented for Windows")
     }
 
@@ -182,7 +182,7 @@ pub struct Recording {
 }
 
 impl Recording {
-    pub fn start(target: Target, path: PathBuf) -> Result<Self> {
+    pub fn start(target: Target, output: encode::Output, path: PathBuf) -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let stats = Arc::new(Stats::default());
         let thread = thread::Builder::new()
@@ -190,7 +190,7 @@ impl Recording {
             .spawn({
                 log::info!("recording {target:?}");
                 let (path, stop, stats) = (path.clone(), stop.clone(), stats.clone());
-                move || backend::run(&target, &path, &stop, &stats)
+                move || backend::run(&target, output, &path, &stop, &stats)
             })
             .context("can't start the capture thread")?;
         log::info!("recording to {}", path.display());
@@ -250,15 +250,15 @@ impl Drop for Recording {
 }
 
 /// A fresh, timestamped file name in `folder`. Creates the folder if needed.
-pub fn next_path(folder: &Path) -> Result<PathBuf> {
+pub fn next_path(folder: &Path, extension: &str) -> Result<PathBuf> {
     std::fs::create_dir_all(folder)
         .with_context(|| format!("can't create {}", folder.display()))?;
     let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S");
     let base = format!("Earshot {stamp}");
-    let mut path = folder.join(format!("{base}.wav"));
+    let mut path = folder.join(format!("{base}.{extension}"));
     let mut n = 1;
     while path.exists() {
-        path = folder.join(format!("{base} ({n}).wav"));
+        path = folder.join(format!("{base} ({n}).{extension}"));
         n += 1;
     }
     Ok(path)

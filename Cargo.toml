@@ -21,6 +21,9 @@ log = "0.4"
 serde = { version = "1", features = ["derive"] }
 simplelog = "0.12"
 toml = "1"
+flacenc = { version = "0.5", default-features = false }
+mp3lame-encoder = "0.3"
+vorbis_rs = "0.5"
 
 [target.'cfg(windows)'.dependencies]
 png = "0.18"
