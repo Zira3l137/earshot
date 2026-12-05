@@ -34,7 +34,7 @@ while GetMessageW(&mut msg, None, 0, 0).as_bool() {
 }
 ```
 
-`None` means "any window on this thread". So the tray and hotkey windows get their notes for free. That is why `Tray::new` and `Binding::new` must run inside `application().run(...)`, on the main thread. Created on another thread, their notes would go to a mailbox nobody empties.
+`None` means "any window on this thread". So the tray and hotkey windows get their notes for free. That is why `Tray::new` and `Bindings::new` must run inside `application().run(...)`, on the main thread. Created on another thread, their notes would go to a mailbox nobody empties.
 
 ## Problem 2: the callbacks can't touch the app
 
@@ -49,7 +49,7 @@ let (commands, mut incoming) = mpsc::unbounded::<Command>();
 // hotkey.rs: the handler only posts
 GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
     if event.state == HotKeyState::Pressed {
-        on_press(); // sends Command::Toggle
+        on_press(event.id); // sends Command::Hotkey(id)
     }
 }));
 
@@ -65,12 +65,16 @@ Sending wakes the GPUI task, so the command is handled a moment later, with full
 
 `RegisterHotKey` (used by `global-hotkey`) grabs the combo system-wide. When you press it, Windows sends "hotkey fired" instead of "key pressed". Our own window never sees the keys.
 
-This bites when you pick a new hotkey and press the *current* one: the window gets nothing. So `Controller::toggle` checks for that case first:
+This bites when you pick a new hotkey and press one that is *already* registered: the window gets nothing. So `Controller::on_hotkey` checks for that case first:
 
 ```rust
-// The hotkey itself was pressed while picking a new one: keep it.
-if self.is_capturing() {
+// Windows swallows registered combos, so picking a combo that is
+// already a hotkey lands here instead of in the window.
+if let Some(picking) = self.capturing_action() {
     self.capturing = None;
+    if picking != action {
+        self.error = Some(format!("That combo is already the {} hotkey", action.label()).into());
+    }
     ...
 }
 ```
@@ -115,7 +119,9 @@ Sleep is the trap: hours pass between two loop turns. Filling that would write g
 
 Unplug the headphones and the audio client returns an error on the next read. Every second we also compare the default device's ID with ours, which catches you switching the output in the sound settings.
 
-Either way, `Stream::reopen` opens the new default and keeps writing to the same file. The timeline pads the switch-over gap with silence.
+Either way, `Stream::reopen` opens the device again and keeps writing to the same file. The timeline pads the switch-over gap with silence.
+
+Only the "System audio" and "Microphone" choices follow the default. A device you picked by name stays picked: if it is unplugged, `reopen` waits for that same device to come back.
 
 ## Problem 7: one copy only
 
@@ -125,17 +131,70 @@ Two copies would fight over the hotkey. `instance.rs` creates a **named event**:
 - A second copy finds it already exists (`ERROR_ALREADY_EXISTS`), "rings" it with `SetEvent`, and exits.
 - The first copy's waiting thread wakes up and sends `Command::Show`.
 
+## Problem 8: closing without quitting
+
+GPUI quits a Windows app when its last window closes. Earshot lives in the tray, so `main.rs` turns that off:
+
+```rust
+gpui_platform::application().with_quit_mode(QuitMode::Explicit)
+```
+
+The close button sends the window a "please close" note (`WM_CLOSE`). GPUI asks us first, through `on_window_should_close`. Answering `false` keeps the window alive, and we **hide** it instead:
+
+```rust
+// platform.rs
+ShowWindow(hwnd, SW_HIDE) // gone from screen, taskbar and Alt+Tab
+ShowWindow(hwnd, SW_SHOW) // back, with everything as it was
+```
+
+Hiding beats closing: reopening is instant, and nothing has to be rebuilt. The `hwnd` is the window's handle, which GPUI hands out through the `raw-window-handle` crate. `Window` also has its own `window_handle` method that means something else, hence the `HasWindowHandle::window_handle(window)` spelling.
+
+## Problem 9: a title bar of our own
+
+With `appears_transparent: true`, Windows stops drawing the title bar and we draw one. But Windows still needs to know where the "buttons" are. It asks with a note (`WM_NCHITTEST`) every time the mouse moves: "what is under the mouse at x, y?"
+
+GPUI answers from areas we mark in the layout:
+
+```rust
+div().window_control_area(WindowControlArea::Drag)  // answers HTCAPTION: drag moves the window
+caption("close", ..., WindowControlArea::Close)     // answers HTCLOSE
+caption("minimize", ..., WindowControlArea::Min)    // answers HTMINBUTTON
+```
+
+Windows then does the real work: dragging, snapping, minimizing, and sending `WM_CLOSE` (Problem 8) when you click ×. We only draw them.
+
+Mica is the same idea in reverse: we tell Windows which material to paint behind the window (`set_background_appearance`), then draw translucent surfaces on top so it shows through.
+
+## Problem 10: recording one app
+
+Windows 10 2004 added **process loopback**: a capture stream that only carries one process's sound, whichever device it plays on. `wasapi` opens it with:
+
+```rust
+AudioClient::new_application_loopback_client(pid, true) // true: include child processes
+```
+
+Two catches:
+
+- **Process IDs change every launch.** So settings store the executable name (`firefox.exe`), and recording looks the ID up when it starts. `process.rs` takes a **snapshot** of all running processes (`CreateToolhelp32Snapshot`) and walks it.
+- **Apps play from helper processes.** A browser has dozens of `firefox.exe` processes, and the one making sound is a child. So we pick the *top* one (its parent isn't also `firefox.exe`) and ask for its whole tree.
+
+The app list in the dropdown comes from **audio sessions**: every process that opened an audio stream gets one per device. `list_apps` walks the sessions of every playback device and turns each process ID into a name with `QueryFullProcessImageNameW`.
+
+## Pausing
+
+Pausing doesn't stop the stream. Packets keep arriving and are dropped, so the device buffer never overflows. Each loop turn while paused also moves the timeline to "now" (`skip_to`), so on resume the next packet lands right after the last one and the pause leaves no silence behind.
+
 ## One hotkey press, start to finish
 
 1. You press Ctrl+Alt+R in some game.
 2. Windows sees a registered combo. It puts a "hotkey fired" note in Earshot's main-thread mailbox.
 3. GPUI's loop takes the note and delivers it to `global-hotkey`'s invisible window.
-4. `global-hotkey` calls our handler. The handler pushes `Command::Toggle` onto the queue and returns.
-5. GPUI wakes the command task. It calls `Controller::dispatch`, which calls `toggle`, which calls `start`.
+4. `global-hotkey` calls our handler. The handler pushes `Command::Hotkey(id)` onto the queue and returns.
+5. GPUI wakes the command task. `Controller::dispatch` calls `on_hotkey`, which finds the action for that ID (Record) and calls `toggle`, which calls `start`.
 6. `start` picks a file name and spawns the capture thread. A 50 ms ticker starts.
-7. The capture thread says hello to COM, opens loopback on the default speakers and creates the WAV.
-8. Every 10 ms it drains packets, pads any gaps, converts float to 16-bit and writes. Each second it rewrites the WAV header.
+7. The capture thread says hello to COM, opens loopback on the default speakers and creates the output file.
+8. Every 10 ms it drains packets, pads any gaps and hands the samples to the encoder (WAV, FLAC, MP3 or Vorbis). A WAV also gets its header rewritten each second.
 9. Every 50 ms the ticker reads the peak level. It redraws the meter and turns the tray icon red.
 10. You press the hotkey again. Steps 2–5 repeat, and `toggle` sets the stop flag.
-11. The capture thread sees the flag. It pads silence up to "now", finalizes the WAV and exits.
+11. The capture thread sees the flag. It pads silence up to "now", finishes the file and exits.
 12. The ticker notices the thread has finished, shows the file under "last recording" and turns the tray icon back to idle.
