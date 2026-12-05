@@ -9,6 +9,7 @@ mod capture;
 mod hotkey;
 #[cfg(windows)]
 mod instance;
+mod platform;
 mod settings;
 #[cfg(windows)]
 mod tray;
@@ -16,7 +17,7 @@ mod ui;
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
-use gpui::{App, AppContext as _};
+use gpui::{App, AppContext as _, QuitMode};
 
 use crate::app::{Command, Controller, Shared};
 
@@ -36,7 +37,9 @@ fn main() {
         }
     }
 
-    gpui_platform::application().run(move |cx: &mut App| {
+    // GPUI quits on Windows when the last window closes. Earshot lives in the tray.
+    let application = gpui_platform::application().with_quit_mode(QuitMode::Explicit);
+    application.run(move |cx: &mut App| {
         let controller = cx.new(|_| Controller::new(commands));
         cx.set_global(Shared(controller.clone()));
 

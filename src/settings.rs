@@ -13,6 +13,8 @@ pub struct Settings {
     /// In `global_hotkey` syntax, e.g. `control+alt+KeyR`.
     pub hotkey: String,
     pub folder: PathBuf,
+    /// The close button hides the window instead of quitting.
+    pub close_to_tray: bool,
 }
 
 impl Default for Settings {
@@ -24,6 +26,7 @@ impl Default for Settings {
             source: Source::default(),
             hotkey: hotkey::DEFAULT.into(),
             folder: music.join("Earshot"),
+            close_to_tray: true,
         }
     }
 }

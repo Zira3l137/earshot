@@ -13,6 +13,7 @@ use gpui::{
 
 use crate::capture::{self, Recording, Source};
 use crate::hotkey::{self, Binding};
+use crate::platform;
 use crate::settings::Settings;
 use crate::ui::Panel;
 
@@ -210,6 +211,21 @@ impl Controller {
         cx.notify();
     }
 
+    /// Closing hides to the tray only if there is a tray to come back from.
+    pub fn hides_to_tray(&self) -> bool {
+        #[cfg(windows)]
+        let has_tray = self.tray.is_some();
+        #[cfg(not(windows))]
+        let has_tray = false;
+        self.settings.close_to_tray && has_tray
+    }
+
+    pub fn set_close_to_tray(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.settings.close_to_tray = enabled;
+        self.save();
+        cx.notify();
+    }
+
     pub fn set_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
         self.settings.folder = folder;
         self.save();
@@ -311,12 +327,12 @@ pub fn format_elapsed(elapsed: Duration) -> String {
     }
 }
 
-/// Focuses the window, or opens it if it was closed.
+/// Shows and focuses the window, or opens it if there is none.
 pub fn show_window(cx: &mut App) {
     for window in cx.windows() {
         if let Some(window) = window.downcast::<Panel>()
             && window
-                .update(cx, |_, window, _| window.activate_window())
+                .update(cx, |_, window, _| platform::show(window))
                 .is_ok()
         {
             return;
@@ -324,7 +340,7 @@ pub fn show_window(cx: &mut App) {
     }
 
     let controller = Controller::global(cx);
-    let bounds = Bounds::centered(None, size(px(380.), px(344.)), cx);
+    let bounds = Bounds::centered(None, size(px(380.), px(380.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
@@ -335,9 +351,20 @@ pub fn show_window(cx: &mut App) {
         app_id: Some("Earshot".into()),
         ..Default::default()
     };
-    match cx.open_window(options, |window, cx| {
+    let opened = cx.open_window(options, |window, cx| {
+        window.on_window_should_close(cx, |window, cx| {
+            let controller = Controller::global(cx);
+            if controller.read(cx).hides_to_tray() {
+                platform::hide(window);
+                false
+            } else {
+                Controller::dispatch(Command::Quit, cx);
+                true
+            }
+        });
         cx.new(|cx| Panel::new(controller, window, cx))
-    }) {
+    });
+    match opened {
         Ok(_) => cx.activate(true),
         Err(err) => log::error!("can't open window: {err:#}"),
     }

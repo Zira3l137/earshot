@@ -261,6 +261,18 @@ impl Panel {
             .child(row("Hotkey", hotkey))
             .child(divider())
             .child(row("Folder", folder))
+            .child(divider())
+            .child(row(
+                "Close to tray",
+                toggle("close-to-tray", c.settings.close_to_tray).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.controller.update(cx, |c, cx| {
+                            let enabled = !c.settings.close_to_tray;
+                            c.set_close_to_tray(enabled, cx);
+                        });
+                    },
+                )),
+            ))
     }
 
     fn last(&self, c: &Controller, cx: &Context<Self>) -> Option<impl IntoElement> {
@@ -314,6 +326,11 @@ impl Render for Panel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.controller.read(cx);
         let error = c.error.clone();
+        let footer = if c.hides_to_tray() {
+            "Closing this window keeps Earshot running in the tray."
+        } else {
+            "Closing this window quits Earshot."
+        };
 
         div()
             .track_focus(&self.focus)
@@ -336,7 +353,7 @@ impl Render for Panel {
                     .mt_auto()
                     .text_xs()
                     .text_color(rgb(MUTED))
-                    .child("Closing this window keeps Earshot running in the tray."),
+                    .child(footer),
             )
     }
 }
@@ -366,6 +383,21 @@ fn row(label: &'static str, control: impl IntoElement) -> Div {
         .py_2()
         .child(div().flex_none().text_color(rgb(MUTED)).child(label))
         .child(control)
+}
+
+fn toggle(id: &'static str, on: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .w(px(32.))
+        .h(px(18.))
+        .p(px(2.))
+        .rounded_full()
+        .cursor_pointer()
+        .bg(rgb(if on { RED } else { RAISED_HOVER }))
+        .flex()
+        .when(on, |this| this.justify_end())
+        .child(div().size(px(14.)).rounded_full().bg(rgb(TEXT)))
 }
 
 fn divider() -> Div {
