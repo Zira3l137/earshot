@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/banner.png" alt="Earshot: press a hotkey, get the audio" width="840">
+</p>
+
 # Earshot
 
 Tray-resident audio recorder for Windows. Press a hotkey, get a WAV.

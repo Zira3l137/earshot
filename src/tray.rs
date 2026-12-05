@@ -5,13 +5,11 @@
 
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::app::Command;
-
-const SIZE: u32 = 32;
 
 pub struct Tray {
     icon: TrayIcon,
@@ -39,7 +37,7 @@ impl Tray {
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
-            .with_icon(draw_icon(false)?)
+            .with_icon(load_icon(false)?)
             .with_tooltip("Earshot")
             .build()?;
 
@@ -84,13 +82,13 @@ impl Tray {
             } else {
                 "Start recording"
             });
-            match draw_icon(recording) {
+            match load_icon(recording) {
                 Ok(icon) => {
                     if let Err(err) = self.icon.set_icon(Some(icon)) {
                         log::warn!("can't update tray icon: {err}");
                     }
                 }
-                Err(err) => log::warn!("can't draw tray icon: {err}"),
+                Err(err) => log::warn!("can't load tray icon: {err}"),
             }
         }
         if tooltip != self.tooltip {
@@ -100,30 +98,20 @@ impl Tray {
     }
 }
 
-/// A ring with a dot while idle, a solid red disc while recording.
-fn draw_icon(recording: bool) -> Result<Icon> {
-    let center = SIZE as f32 / 2.0;
-    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let distance =
-                ((x as f32 + 0.5 - center).powi(2) + (y as f32 + 0.5 - center).powi(2)).sqrt();
-            // Coverage of a disc edge, antialiased over one pixel.
-            let disc = |radius: f32| (radius - distance + 0.5).clamp(0.0, 1.0);
-            let (color, alpha) = if recording {
-                ([0xef, 0x44, 0x44], disc(14.0))
-            } else {
-                let ring = disc(14.0) - disc(11.5);
-                let dot = disc(6.0);
-                if dot > 0.0 {
-                    ([0xef, 0x44, 0x44], dot)
-                } else {
-                    ([0xe6, 0xe6, 0xea], ring)
-                }
-            };
-            rgba.extend_from_slice(&color);
-            rgba.push((alpha * 255.0).round() as u8);
-        }
-    }
-    Ok(Icon::from_rgba(rgba, SIZE, SIZE)?)
+/// The app icon while idle, a dark variant with a red dot while recording.
+fn load_icon(recording: bool) -> Result<Icon> {
+    let png: &[u8] = if recording {
+        include_bytes!("../assets/tray/recording.png")
+    } else {
+        include_bytes!("../assets/tray/idle.png")
+    };
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info()?;
+    let mut rgba = vec![0; reader.output_buffer_size().unwrap_or(0)];
+    let info = reader.next_frame(&mut rgba)?;
+    ensure!(
+        info.color_type == png::ColorType::Rgba && info.bit_depth == png::BitDepth::Eight,
+        "tray icons must be 8-bit RGBA"
+    );
+    rgba.truncate(info.buffer_size());
+    Ok(Icon::from_rgba(rgba, info.width, info.height)?)
 }

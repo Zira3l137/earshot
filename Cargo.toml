@@ -23,6 +23,7 @@ simplelog = "0.12"
 toml = "1"
 
 [target.'cfg(windows)'.dependencies]
+png = "0.18"
 tray-icon = { version = "0.28", default-features = false }
 wasapi = "0.28"
 windows = { version = "0.62", features = [
@@ -32,6 +33,9 @@ windows = { version = "0.62", features = [
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [profile.release]
 lto = "thin"
