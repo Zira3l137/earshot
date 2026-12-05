@@ -40,6 +40,7 @@ impl Panel {
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        controller.update(cx, |c, cx| c.refresh_devices(cx));
         let subscriptions = vec![
             cx.observe(&controller, |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
@@ -64,6 +65,11 @@ impl Panel {
         } else {
             Some(id)
         };
+        match self.menu {
+            Some(home::DEVICE_MENU) => self.controller.update(cx, |c, cx| c.refresh_devices(cx)),
+            Some(home::APP_MENU) => self.controller.update(cx, |c, cx| c.refresh_apps(cx)),
+            _ => {}
+        }
         cx.notify();
     }
 

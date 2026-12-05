@@ -3,14 +3,16 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::capture::Source;
+use crate::capture::{AppChoice, DeviceChoice, Target};
 use crate::hotkey;
 use crate::theme::Appearance;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    pub source: Source,
+    pub device: DeviceChoice,
+    /// When set, record only this app and ignore `device`.
+    pub app: Option<AppChoice>,
     /// In `global_hotkey` syntax, e.g. `control+alt+KeyR`.
     pub hotkey: String,
     pub folder: PathBuf,
@@ -25,7 +27,8 @@ impl Default for Settings {
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
         Self {
-            source: Source::default(),
+            device: DeviceChoice::default(),
+            app: None,
             hotkey: hotkey::DEFAULT.into(),
             folder: music.join("Earshot"),
             close_to_tray: true,
@@ -35,6 +38,13 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn target(&self) -> Target {
+        match &self.app {
+            Some(app) => Target::App(app.clone()),
+            None => Target::Device(self.device.clone()),
+        }
+    }
+
     /// Falls back to defaults if the file is missing or broken.
     pub fn load() -> Self {
         let Some(path) = file() else {

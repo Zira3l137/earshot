@@ -7,14 +7,25 @@ mod wav;
 #[path = "wasapi.rs"]
 mod backend;
 
+#[cfg(windows)]
+mod process;
+
 #[cfg(not(windows))]
 mod backend {
-    use super::{Source, Stats};
+    use super::{AppInfo, DeviceInfo, Stats, Target};
     use std::path::Path;
     use std::sync::atomic::AtomicBool;
 
-    pub fn run(_: Source, _: &Path, _: &AtomicBool, _: &Stats) -> anyhow::Result<()> {
+    pub fn run(_: &Target, _: &Path, _: &AtomicBool, _: &Stats) -> anyhow::Result<()> {
         anyhow::bail!("audio capture is only implemented for Windows")
+    }
+
+    pub fn list_devices() -> anyhow::Result<Vec<DeviceInfo>> {
+        Ok(Vec::new())
+    }
+
+    pub fn list_apps() -> anyhow::Result<Vec<AppInfo>> {
+        Ok(Vec::new())
     }
 }
 
@@ -27,22 +38,123 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
+/// Which way audio flows through a device.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Source {
-    /// Whatever plays on the default output device.
+pub enum Flow {
+    /// A playback device, recorded through loopback: what you hear.
     #[default]
-    System,
-    /// The default input device.
-    Microphone,
+    Output,
+    /// A recording device, such as a microphone.
+    Input,
 }
 
-impl Source {
-    pub fn label(self) -> &'static str {
-        match self {
-            Source::System => "System audio",
-            Source::Microphone => "Microphone",
+/// The device to record, as saved in the settings.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceChoice {
+    pub flow: Flow,
+    /// `None` follows the Windows default, even when it changes mid-recording.
+    pub id: Option<String>,
+    /// Shown while the device is unplugged.
+    pub name: Option<String>,
+}
+
+impl DeviceChoice {
+    pub fn default_for(flow: Flow) -> Self {
+        Self {
+            flow,
+            id: None,
+            name: None,
         }
+    }
+
+    pub fn label(&self) -> String {
+        match (&self.name, self.flow) {
+            (Some(name), _) if self.id.is_some() => name.clone(),
+            (_, Flow::Output) => "System audio".into(),
+            (_, Flow::Input) => "Microphone".into(),
+        }
+    }
+}
+
+/// A single app to record, as saved in the settings. Matched by executable
+/// name, because process IDs change every launch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppChoice {
+    /// e.g. `firefox.exe`
+    pub exe: String,
+    /// e.g. `Firefox`
+    pub name: String,
+}
+
+/// What a recording captures.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Device(DeviceChoice),
+    /// Process loopback: one app's audio, whichever device it plays on.
+    App(AppChoice),
+}
+
+impl Target {
+    pub fn label(&self) -> String {
+        match self {
+            Target::Device(device) => device.label(),
+            Target::App(app) => app.name.clone(),
+        }
+    }
+}
+
+/// A device that can be recorded right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub flow: Flow,
+    pub is_default: bool,
+}
+
+/// An app with an audio session right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppInfo {
+    pub exe: String,
+    pub name: String,
+}
+
+/// Active devices, defaults first. Talks to COM, so call it off the UI thread.
+pub fn list_devices() -> Result<Vec<DeviceInfo>> {
+    let mut devices = backend::list_devices()?;
+    devices.sort_by_key(|device| {
+        (
+            device.flow == Flow::Input,
+            !device.is_default,
+            device.name.to_lowercase(),
+        )
+    });
+    Ok(devices)
+}
+
+/// Apps that have played or are playing audio, by name. Call it off the UI thread.
+pub fn list_apps() -> Result<Vec<AppInfo>> {
+    let mut apps = backend::list_apps()?;
+    apps.sort_by_key(|app| app.name.to_lowercase());
+    apps.dedup_by(|a, b| a.exe.eq_ignore_ascii_case(&b.exe));
+    Ok(apps)
+}
+
+/// "firefox.exe" becomes "Firefox".
+pub fn app_name_from_exe(exe: &str) -> String {
+    let stem = exe.rsplit_once('.').map_or(exe, |(stem, extension)| {
+        if extension.eq_ignore_ascii_case("exe") {
+            stem
+        } else {
+            exe
+        }
+    });
+    let mut chars = stem.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => exe.to_string(),
     }
 }
 
@@ -70,17 +182,18 @@ pub struct Recording {
 }
 
 impl Recording {
-    pub fn start(source: Source, path: PathBuf) -> Result<Self> {
+    pub fn start(target: Target, path: PathBuf) -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let stats = Arc::new(Stats::default());
         let thread = thread::Builder::new()
             .name("earshot-capture".into())
             .spawn({
+                log::info!("recording {target:?}");
                 let (path, stop, stats) = (path.clone(), stop.clone(), stats.clone());
-                move || backend::run(source, &path, &stop, &stats)
+                move || backend::run(&target, &path, &stop, &stats)
             })
             .context("can't start the capture thread")?;
-        log::info!("recording {source:?} to {}", path.display());
+        log::info!("recording to {}", path.display());
         Ok(Self {
             path,
             started: Instant::now(),
@@ -149,4 +262,32 @@ pub fn next_path(folder: &Path) -> Result<PathBuf> {
         n += 1;
     }
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_names_come_from_the_executable() {
+        assert_eq!(app_name_from_exe("firefox.exe"), "Firefox");
+        assert_eq!(app_name_from_exe("Spotify.EXE"), "Spotify");
+        assert_eq!(app_name_from_exe("obs64"), "Obs64");
+        assert_eq!(app_name_from_exe("a.b.exe"), "A.b");
+    }
+
+    #[test]
+    fn device_labels() {
+        assert_eq!(
+            DeviceChoice::default_for(Flow::Output).label(),
+            "System audio"
+        );
+        assert_eq!(DeviceChoice::default_for(Flow::Input).label(), "Microphone");
+        let headset = DeviceChoice {
+            flow: Flow::Input,
+            id: Some("{0.0.1}".into()),
+            name: Some("Headset".into()),
+        };
+        assert_eq!(headset.label(), "Headset");
+    }
 }

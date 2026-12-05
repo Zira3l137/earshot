@@ -11,7 +11,7 @@ use gpui::{
     WeakEntity, WindowBounds, WindowOptions, px, size,
 };
 
-use crate::capture::{self, Recording, Source};
+use crate::capture::{self, AppChoice, AppInfo, DeviceChoice, DeviceInfo, Recording};
 use crate::hotkey::{self, Binding};
 use crate::platform;
 use crate::settings::Settings;
@@ -32,7 +32,12 @@ pub enum Command {
 pub struct Controller {
     pub settings: Settings,
     recording: Option<Recording>,
+    /// What the current recording captures, for the status line.
+    pub recording_label: SharedString,
     pub last: Option<PathBuf>,
+    /// Devices and apps for the pickers, refreshed when a picker opens.
+    pub devices: Vec<DeviceInfo>,
+    pub apps: Vec<AppInfo>,
     pub error: Option<SharedString>,
     /// Smoothed peak level, 0..=1.
     pub level: f32,
@@ -78,7 +83,10 @@ impl Controller {
         let mut this = Self {
             settings,
             recording: None,
+            recording_label: SharedString::default(),
             last: None,
+            devices: Vec::new(),
+            apps: Vec::new(),
             error,
             level: 0.0,
             binding,
@@ -149,8 +157,10 @@ impl Controller {
 
     fn start(&mut self, cx: &mut Context<Self>) {
         self.error = None;
+        let target = self.settings.target();
+        self.recording_label = target.label().into();
         let started = capture::next_path(&self.settings.folder)
-            .and_then(|path| Recording::start(self.settings.source, path));
+            .and_then(|path| Recording::start(target, path));
         match started {
             Ok(recording) => self.recording = Some(recording),
             Err(err) => {
@@ -206,10 +216,54 @@ impl Controller {
 
     // Settings
 
-    pub fn set_source(&mut self, source: Source, cx: &mut Context<Self>) {
-        self.settings.source = source;
+    pub fn set_device(&mut self, device: DeviceChoice, cx: &mut Context<Self>) {
+        self.settings.device = device;
         self.save();
         cx.notify();
+    }
+
+    pub fn set_app(&mut self, app: Option<AppChoice>, cx: &mut Context<Self>) {
+        self.settings.app = app;
+        self.save();
+        cx.notify();
+    }
+
+    /// Re-reads the device list in the background.
+    pub fn refresh_devices(&mut self, cx: &mut Context<Self>) {
+        let listing = cx
+            .background_executor()
+            .spawn(async { capture::list_devices() });
+        cx.spawn(async move |this, cx| {
+            let devices = listing.await;
+            this.update(cx, |this, cx| match devices {
+                Ok(devices) => {
+                    this.devices = devices;
+                    cx.notify();
+                }
+                Err(err) => log::warn!("can't list devices: {err:#}"),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Re-reads the list of apps with audio in the background.
+    pub fn refresh_apps(&mut self, cx: &mut Context<Self>) {
+        let listing = cx
+            .background_executor()
+            .spawn(async { capture::list_apps() });
+        cx.spawn(async move |this, cx| {
+            let apps = listing.await;
+            this.update(cx, |this, cx| match apps {
+                Ok(apps) => {
+                    this.apps = apps;
+                    cx.notify();
+                }
+                Err(err) => log::warn!("can't list apps: {err:#}"),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Closing hides to the tray only if there is a tray to come back from.

@@ -6,11 +6,14 @@ use gpui::{
 };
 
 use super::Panel;
-use super::widgets::{button, card, divider, icon, row};
+use super::widgets::{Item, button, card, divider, dropdown, icon, row};
 use crate::app::{Controller, format_elapsed};
 use crate::assets::icons;
-use crate::capture::Source;
+use crate::capture::{AppChoice, DeviceChoice, Flow};
 use crate::theme::Theme;
+
+pub(super) const DEVICE_MENU: &str = "device";
+pub(super) const APP_MENU: &str = "app";
 
 impl Panel {
     pub(super) fn home(&self, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
@@ -74,7 +77,7 @@ impl Panel {
         let status: SharedString = if saving {
             "Saving…".into()
         } else if recording {
-            format!("Recording {}", c.settings.source.label().to_lowercase()).into()
+            format!("Recording {}", c.recording_label).into()
         } else {
             match c.hotkey_label() {
                 Some(label) => format!("Press {label} or click to record").into(),
@@ -119,39 +122,100 @@ impl Panel {
 
     fn capture_card(&self, c: &Controller, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let recording = c.is_recording();
-        let selected_bg = theme.raised_hover;
-        let text = theme.text;
-        let muted = theme.muted;
+        let app_selected = c.settings.app.is_some();
 
-        let source = div()
-            .flex()
-            .p(px(2.))
-            .gap(px(2.))
-            .rounded_md()
-            .bg(theme.raised)
-            .children([Source::System, Source::Microphone].map(|source| {
-                let selected = c.settings.source == source;
-                div()
-                    .id(match source {
-                        Source::System => "source-system",
-                        Source::Microphone => "source-mic",
-                    })
-                    .px_2()
-                    .py(px(3.))
-                    .rounded(px(4.))
-                    .text_xs()
-                    .when(selected, |this| this.bg(selected_bg))
-                    .when(!selected, |this| this.text_color(muted))
-                    .when(recording, |this| this.opacity(0.5))
-                    .when(!recording && !selected, |this| {
-                        this.cursor_pointer()
-                            .hover(move |style| style.text_color(text))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.controller.update(cx, |c, cx| c.set_source(source, cx));
-                            }))
-                    })
-                    .child(source.label())
+        // Device picker: the two defaults, then every device.
+        let default_name = |flow: Flow| {
+            c.devices
+                .iter()
+                .find(|device| device.flow == flow && device.is_default)
+                .map(|device| device.name.clone())
+        };
+        let mut choices = Vec::new();
+        let mut items = Vec::new();
+        for flow in [Flow::Output, Flow::Input] {
+            let choice = DeviceChoice::default_for(flow);
+            let mut item = Item::new(choice.label(), c.settings.device == choice);
+            if let Some(name) = default_name(flow) {
+                item = item.detail(format!("Default: {name}"));
+            }
+            items.push(item);
+            choices.push(choice);
+        }
+        for device in &c.devices {
+            let selected = c.settings.device.id.as_deref() == Some(device.id.as_str());
+            items.push(
+                Item::new(device.name.clone(), selected).detail(match device.flow {
+                    Flow::Output => "Playback, records what it plays",
+                    Flow::Input => "Recording device",
+                }),
+            );
+            choices.push(DeviceChoice {
+                flow: device.flow,
+                id: Some(device.id.clone()),
+                name: Some(device.name.clone()),
+            });
+        }
+        let saved = &c.settings.device;
+        if saved.id.is_some() && !choices.contains(saved) {
+            items.push(Item::new(saved.label(), true).detail("Not connected"));
+            choices.push(saved.clone());
+        }
+        let device = dropdown(
+            DEVICE_MENU,
+            c.settings.device.label(),
+            items,
+            !recording && !app_selected,
+            self,
+            theme,
+            cx,
+            move |this, index, _, cx| {
+                let choice = choices[index].clone();
+                this.controller.update(cx, |c, cx| c.set_device(choice, cx));
+            },
+        );
+
+        // App picker: everything, or one app with audio.
+        let mut apps: Vec<Option<AppChoice>> = vec![None];
+        let mut items =
+            vec![Item::new("All apps", !app_selected).detail("Everything the device plays")];
+        for app in &c.apps {
+            let selected = c
+                .settings
+                .app
+                .as_ref()
+                .is_some_and(|chosen| chosen.exe.eq_ignore_ascii_case(&app.exe));
+            items.push(Item::new(app.name.clone(), selected).detail(app.exe.clone()));
+            apps.push(Some(AppChoice {
+                exe: app.exe.clone(),
+                name: app.name.clone(),
             }));
+        }
+        if let Some(saved) = &c.settings.app
+            && !c
+                .apps
+                .iter()
+                .any(|app| app.exe.eq_ignore_ascii_case(&saved.exe))
+        {
+            items.push(Item::new(saved.name.clone(), true).detail("No audio right now"));
+            apps.push(Some(saved.clone()));
+        }
+        let app = dropdown(
+            APP_MENU,
+            c.settings
+                .app
+                .as_ref()
+                .map_or("All apps".to_string(), |app| app.name.clone()),
+            items,
+            !recording,
+            self,
+            theme,
+            cx,
+            move |this, index, _, cx| {
+                let app = apps[index].clone();
+                this.controller.update(cx, |c, cx| c.set_app(app, cx));
+            },
+        );
 
         let folder = div()
             .flex()
@@ -177,7 +241,19 @@ impl Panel {
             );
 
         card(theme)
-            .child(row("Source", source, theme))
+            .child(row("Device", device, theme))
+            .child(divider(theme))
+            .child(row("App", app, theme))
+            .when(app_selected, |this| {
+                this.child(
+                    div()
+                        .px_3()
+                        .pb_2()
+                        .text_xs()
+                        .text_color(theme.muted)
+                        .child("One app is recorded on whatever device it plays to."),
+                )
+            })
             .child(divider(theme))
             .child(row("Saves to", folder, theme))
     }
