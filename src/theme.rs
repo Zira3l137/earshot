@@ -133,6 +133,7 @@ pub struct Theme {
     pub accent_hover: Hsla,
     pub on_accent: Hsla,
     pub danger: Hsla,
+    pub warning: Hsla,
     pub meter_ok: Hsla,
 }
 
@@ -176,6 +177,7 @@ impl Theme {
                 accent_hover,
                 on_accent: rgb(0xffffff).into(),
                 danger: rgb(0xf87171).into(),
+                warning: rgb(0xfbbf24).into(),
                 meter_ok: rgb(0x22c55e).into(),
             }
         } else {
@@ -196,6 +198,7 @@ impl Theme {
                 accent_hover,
                 on_accent: rgb(0xffffff).into(),
                 danger: rgb(0xdc2626).into(),
+                warning: rgb(0xb45309).into(),
                 meter_ok: rgb(0x16a34a).into(),
             }
         }

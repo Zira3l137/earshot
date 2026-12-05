@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::capture::encode::Output;
 use crate::capture::{AppChoice, DeviceChoice, Target};
-use crate::hotkey;
+use crate::hotkey::Hotkeys;
 use crate::theme::Appearance;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -14,8 +14,7 @@ pub struct Settings {
     pub device: DeviceChoice,
     /// When set, record only this app and ignore `device`.
     pub app: Option<AppChoice>,
-    /// In `global_hotkey` syntax, e.g. `control+alt+KeyR`.
-    pub hotkey: String,
+    pub hotkeys: Hotkeys,
     pub folder: PathBuf,
     pub output: Output,
     /// The close button hides the window instead of quitting.
@@ -31,7 +30,7 @@ impl Default for Settings {
         Self {
             device: DeviceChoice::default(),
             app: None,
-            hotkey: hotkey::DEFAULT.into(),
+            hotkeys: Hotkeys::default(),
             folder: music.join("Earshot"),
             output: Output::default(),
             close_to_tray: true,

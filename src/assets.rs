@@ -14,8 +14,11 @@ pub mod icons {
     pub const CLOSE: &str = "icons/close.svg";
     pub const FOLDER: &str = "icons/folder.svg";
     pub const MINIMIZE: &str = "icons/minimize.svg";
+    pub const PAUSE: &str = "icons/pause.svg";
     pub const PLAY: &str = "icons/play.svg";
     pub const SETTINGS: &str = "icons/settings.svg";
+    pub const STOP: &str = "icons/stop.svg";
+    pub const X: &str = "icons/x.svg";
 }
 
 macro_rules! embedded {
@@ -73,8 +76,11 @@ mod tests {
             CLOSE,
             FOLDER,
             MINIMIZE,
+            PAUSE,
             PLAY,
             SETTINGS,
+            STOP,
+            X,
         ] {
             assert!(Assets.load(path).unwrap().is_some(), "{path} is missing");
         }

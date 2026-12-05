@@ -164,11 +164,17 @@ pub struct Stats {
     /// Highest absolute sample since the UI last looked, as `f32` bits.
     /// Non-negative floats order the same as their bits, so `fetch_max` works.
     peak: AtomicU32,
+    /// While set, captured audio is dropped and the gap is left out of the file.
+    paused: AtomicBool,
 }
 
 impl Stats {
     pub fn report_peak(&self, peak: f32) {
         self.peak.fetch_max(peak.abs().to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Acquire)
     }
 }
 
@@ -176,6 +182,9 @@ impl Stats {
 pub struct Recording {
     path: PathBuf,
     started: Instant,
+    /// Time spent paused, not counting a pause in progress.
+    paused_for: Duration,
+    paused_since: Option<Instant>,
     stop: Arc<AtomicBool>,
     stats: Arc<Stats>,
     thread: Option<JoinHandle<Result<()>>>,
@@ -197,14 +206,39 @@ impl Recording {
         Ok(Self {
             path,
             started: Instant::now(),
+            paused_for: Duration::ZERO,
+            paused_since: None,
             stop,
             stats,
             thread: Some(thread),
         })
     }
 
+    /// Recorded time, without pauses.
     pub fn elapsed(&self) -> Duration {
-        self.started.elapsed()
+        let pausing = self
+            .paused_since
+            .map_or(Duration::ZERO, |since| since.elapsed());
+        self.started
+            .elapsed()
+            .saturating_sub(self.paused_for + pausing)
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused_since.is_some()
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        match (paused, self.paused_since) {
+            (true, None) => self.paused_since = Some(Instant::now()),
+            (false, Some(since)) => {
+                self.paused_for += since.elapsed();
+                self.paused_since = None;
+            }
+            _ => return,
+        }
+        self.stats.paused.store(paused, Ordering::Release);
+        log::info!("{}", if paused { "paused" } else { "resumed" });
     }
 
     pub fn take_peak(&self) -> f32 {

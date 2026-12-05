@@ -90,7 +90,7 @@ impl Panel {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
         let bare = !(modifiers.control || modifiers.alt || modifiers.shift || modifiers.platform);
-        let capturing = self.controller.read(cx).is_capturing();
+        let capturing = self.controller.read(cx).capturing_action().is_some();
 
         if !capturing {
             if bare && keystroke.key == "escape" && self.menu.is_some() {

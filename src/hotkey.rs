@@ -1,13 +1,16 @@
-//! The global record hotkey: turning a pressed key combo into a [`HotKey`],
-//! showing it to people, and registering it with the OS.
+//! Global hotkeys: turning a pressed key combo into a [`HotKey`], showing
+//! it to people, and registering one per action with the OS.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::str::FromStr as _;
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use serde::{Deserialize, Serialize};
 
-pub const DEFAULT: &str = "control+alt+KeyR";
+pub const DEFAULT_RECORD: &str = "control+alt+KeyR";
+pub const DEFAULT_PAUSE: &str = "control+alt+KeyP";
 
 /// A key combo as GPUI reports it.
 #[derive(Debug, Clone, Copy, Default)]
@@ -137,40 +140,119 @@ fn key_label(code: Code) -> String {
         .to_string()
 }
 
-/// Owns the OS registration of the one record hotkey.
-pub struct Binding {
-    manager: GlobalHotKeyManager,
-    current: Option<HotKey>,
+/// What a hotkey does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Action {
+    /// Start recording, or stop if recording.
+    Record,
+    /// Pause or resume the current recording.
+    Pause,
+    /// Stop the current recording.
+    Stop,
 }
 
-impl Binding {
-    /// `on_press` runs on the UI thread's message loop, outside GPUI.
-    pub fn new(on_press: impl Fn() + Send + Sync + 'static) -> anyhow::Result<Self> {
+impl Action {
+    pub const ALL: [Self; 3] = [Self::Record, Self::Pause, Self::Stop];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Record => "Start / stop recording",
+            Self::Pause => "Pause / resume",
+            Self::Stop => "Stop recording",
+        }
+    }
+}
+
+/// The saved combo for each action, in `global_hotkey` syntax. `None` means unset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hotkeys {
+    pub record: Option<String>,
+    pub pause: Option<String>,
+    pub stop: Option<String>,
+}
+
+impl Default for Hotkeys {
+    fn default() -> Self {
+        Self {
+            record: Some(DEFAULT_RECORD.into()),
+            pause: Some(DEFAULT_PAUSE.into()),
+            stop: None,
+        }
+    }
+}
+
+impl Hotkeys {
+    pub fn get(&self, action: Action) -> Option<&str> {
+        match action {
+            Action::Record => self.record.as_deref(),
+            Action::Pause => self.pause.as_deref(),
+            Action::Stop => self.stop.as_deref(),
+        }
+    }
+
+    pub fn set(&mut self, action: Action, hotkey: Option<HotKey>) {
+        let slot = match action {
+            Action::Record => &mut self.record,
+            Action::Pause => &mut self.pause,
+            Action::Stop => &mut self.stop,
+        };
+        *slot = hotkey.map(HotKey::into_string);
+    }
+}
+
+/// Owns the OS registration of every action's hotkey.
+pub struct Bindings {
+    manager: GlobalHotKeyManager,
+    current: HashMap<Action, HotKey>,
+}
+
+impl Bindings {
+    /// `on_press` gets the pressed hotkey's id. It runs on the UI thread's
+    /// message loop, outside GPUI.
+    pub fn new(on_press: impl Fn(u32) + Send + Sync + 'static) -> anyhow::Result<Self> {
         let manager = GlobalHotKeyManager::new()?;
         GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
             if event.state == HotKeyState::Pressed {
-                on_press();
+                on_press(event.id);
             }
         }));
         Ok(Self {
             manager,
-            current: None,
+            current: HashMap::new(),
         })
     }
 
-    pub fn current(&self) -> Option<HotKey> {
-        self.current
+    pub fn get(&self, action: Action) -> Option<HotKey> {
+        self.current.get(&action).copied()
     }
 
-    /// Registers `hotkey` in place of the current one. On failure the old one stays.
-    pub fn set(&mut self, hotkey: HotKey) -> anyhow::Result<()> {
-        if self.current.is_some_and(|current| current == hotkey) {
+    pub fn action(&self, id: u32) -> Option<Action> {
+        self.current
+            .iter()
+            .find(|(_, hotkey)| hotkey.id() == id)
+            .map(|(action, _)| *action)
+    }
+
+    /// Registers `hotkey` for `action` in place of its current one, or clears
+    /// it with `None`. On failure the old one stays.
+    pub fn set(&mut self, action: Action, hotkey: Option<HotKey>) -> anyhow::Result<()> {
+        if self.get(action) == hotkey {
             return Ok(());
         }
-        self.manager
-            .register(hotkey)
-            .map_err(|_| anyhow::anyhow!("{} is taken by another app", label(&hotkey)))?;
-        if let Some(old) = self.current.replace(hotkey) {
+        if let Some(hotkey) = hotkey {
+            if let Some(other) = self.action(hotkey.id()) {
+                anyhow::bail!("{} is already the {} hotkey", label(&hotkey), other.label());
+            }
+            self.manager
+                .register(hotkey)
+                .map_err(|_| anyhow::anyhow!("{} is taken by another app", label(&hotkey)))?;
+        }
+        let old = match hotkey {
+            Some(hotkey) => self.current.insert(action, hotkey),
+            None => self.current.remove(&action),
+        };
+        if let Some(old) = old {
             self.manager.unregister(old).ok();
         }
         Ok(())
@@ -190,8 +272,10 @@ mod tests {
 
     #[test]
     fn default_round_trips() {
-        let hotkey = HotKey::from_str(DEFAULT).unwrap();
+        let hotkey = HotKey::from_str(DEFAULT_RECORD).unwrap();
         assert_eq!(label(&hotkey), "Ctrl + Alt + R");
+        let pause = HotKey::from_str(DEFAULT_PAUSE).unwrap();
+        assert_eq!(label(&pause), "Ctrl + Alt + P");
         assert_eq!(HotKey::from_str(&hotkey.into_string()).unwrap(), hotkey);
     }
 
@@ -238,6 +322,20 @@ mod tests {
         .to_hotkey()
         .unwrap();
         assert_eq!(label(&hotkey), "Ctrl + Shift + -");
+    }
+
+    #[test]
+    fn hotkeys_save_and_clear() {
+        let mut hotkeys = Hotkeys::default();
+        assert_eq!(hotkeys.get(Action::Stop), None);
+        let f9 = combo("f9").to_hotkey().unwrap();
+        hotkeys.set(Action::Stop, Some(f9));
+        assert_eq!(
+            HotKey::from_str(hotkeys.get(Action::Stop).unwrap()).unwrap(),
+            f9
+        );
+        hotkeys.set(Action::Record, None);
+        assert_eq!(hotkeys.get(Action::Record), None);
     }
 
     #[test]

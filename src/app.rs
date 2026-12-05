@@ -13,7 +13,7 @@ use gpui::{
 
 use crate::capture::encode::Output;
 use crate::capture::{self, AppChoice, AppInfo, DeviceChoice, DeviceInfo, Recording};
-use crate::hotkey::{self, Binding};
+use crate::hotkey::{self, Action, Bindings};
 use crate::platform;
 use crate::settings::Settings;
 use crate::theme::Appearance;
@@ -24,7 +24,12 @@ const TICK: Duration = Duration::from_millis(50);
 /// Things that come from outside GPUI: tray, hotkey, a second launch.
 #[derive(Debug, Clone, Copy)]
 pub enum Command {
+    /// Start recording, or stop if recording.
     Toggle,
+    /// Pause or resume.
+    Pause,
+    /// A global hotkey, by id.
+    Hotkey(u32),
     Show,
     OpenFolder,
     Quit,
@@ -42,9 +47,10 @@ pub struct Controller {
     pub error: Option<SharedString>,
     /// Smoothed peak level, 0..=1.
     pub level: f32,
-    binding: Option<Binding>,
-    /// The panel waiting for a new hotkey. Dies with the window.
-    capturing: Option<WeakEntity<Panel>>,
+    bindings: Option<Bindings>,
+    /// The action whose hotkey is being picked, and the panel picking it.
+    /// Capture ends if the window goes away.
+    capturing: Option<(Action, WeakEntity<Panel>)>,
     #[cfg(windows)]
     tray: Option<crate::tray::Tray>,
     ticker: Option<Task<()>>,
@@ -62,11 +68,11 @@ impl Controller {
             commands.unbounded_send(command).ok();
         };
 
-        let binding = match Binding::new({
+        let bindings = match Bindings::new({
             let send = send.clone();
-            move || send(Command::Toggle)
+            move |id| send(Command::Hotkey(id))
         }) {
-            Ok(binding) => Some(binding),
+            Ok(bindings) => Some(bindings),
             Err(err) => {
                 log::error!("hotkeys unavailable: {err:#}");
                 error = Some("Global hotkeys are unavailable".into());
@@ -90,17 +96,26 @@ impl Controller {
             apps: Vec::new(),
             error,
             level: 0.0,
-            binding,
+            bindings,
             capturing: None,
             #[cfg(windows)]
             tray,
             ticker: None,
         };
 
-        let saved = HotKey::from_str(&this.settings.hotkey)
-            .unwrap_or_else(|_| HotKey::from_str(hotkey::DEFAULT).expect("default hotkey parses"));
-        if let Err(err) = this.bind(saved) {
-            this.error = Some(format!("{err:#}").into());
+        for action in Action::ALL {
+            let saved = this.settings.hotkeys.get(action).map(HotKey::from_str);
+            let hotkey = match saved {
+                Some(Ok(hotkey)) => Some(hotkey),
+                Some(Err(err)) => {
+                    log::warn!("ignoring the saved {action:?} hotkey: {err}");
+                    None
+                }
+                None => None,
+            };
+            if let Err(err) = this.bind(action, hotkey) {
+                this.error = Some(format!("{err:#}").into());
+            }
         }
         this.sync_tray();
         this
@@ -116,6 +131,8 @@ impl Controller {
         let this = Self::global(cx);
         match command {
             Command::Toggle => this.update(cx, |this, cx| this.toggle(cx)),
+            Command::Pause => this.update(cx, |this, cx| this.toggle_pause(cx)),
+            Command::Hotkey(id) => this.update(cx, |this, cx| this.on_hotkey(id, cx)),
             Command::Show => show_window(cx),
             Command::OpenFolder => this.update(cx, |this, cx| this.open_folder(cx)),
             Command::Quit => {
@@ -131,6 +148,10 @@ impl Controller {
         self.recording.is_some()
     }
 
+    pub fn is_paused(&self) -> bool {
+        self.recording.as_ref().is_some_and(Recording::is_paused)
+    }
+
     pub fn is_saving(&self) -> bool {
         self.recording.as_ref().is_some_and(Recording::is_stopping)
     }
@@ -141,19 +162,54 @@ impl Controller {
             .map_or(Duration::ZERO, Recording::elapsed)
     }
 
-    pub fn toggle(&mut self, cx: &mut Context<Self>) {
-        // The hotkey itself was pressed while picking a new one: keep it.
-        if self.is_capturing() {
+    fn on_hotkey(&mut self, id: u32, cx: &mut Context<Self>) {
+        let Some(action) = self.bindings.as_ref().and_then(|b| b.action(id)) else {
+            return;
+        };
+        // Windows swallows registered combos, so picking a combo that is
+        // already a hotkey lands here instead of in the window.
+        if let Some(picking) = self.capturing_action() {
             self.capturing = None;
+            if picking != action {
+                self.error =
+                    Some(format!("That combo is already the {} hotkey", action.label()).into());
+            }
             cx.notify();
             return;
         }
+        match action {
+            Action::Record => self.toggle(cx),
+            Action::Pause => self.toggle_pause(cx),
+            Action::Stop => self.stop(cx),
+        }
+    }
+
+    pub fn toggle(&mut self, cx: &mut Context<Self>) {
         match &self.recording {
             Some(recording) => recording.request_stop(),
             None => self.start(cx),
         }
         self.sync_tray();
         cx.notify();
+    }
+
+    pub fn toggle_pause(&mut self, cx: &mut Context<Self>) {
+        if let Some(recording) = &mut self.recording
+            && !recording.is_stopping()
+        {
+            let paused = !recording.is_paused();
+            recording.set_paused(paused);
+            self.sync_tray();
+            cx.notify();
+        }
+    }
+
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(recording) = &self.recording {
+            recording.request_stop();
+            self.sync_tray();
+            cx.notify();
+        }
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
@@ -198,6 +254,8 @@ impl Controller {
                     self.error = Some(format!("{err:#}").into());
                 }
             }
+            self.level = 0.0;
+        } else if recording.is_paused() {
             self.level = 0.0;
         } else {
             self.level = recording.take_peak().max(self.level * 0.85);
@@ -301,21 +359,28 @@ impl Controller {
         cx.notify();
     }
 
-    pub fn hotkey_label(&self) -> Option<String> {
-        self.binding
+    pub fn hotkey_label(&self, action: Action) -> Option<String> {
+        self.bindings
             .as_ref()
-            .and_then(Binding::current)
+            .and_then(|bindings| bindings.get(action))
             .map(|hotkey| hotkey::label(&hotkey))
     }
 
-    pub fn is_capturing(&self) -> bool {
+    /// The action whose hotkey is being picked, if the window is still open.
+    pub fn capturing_action(&self) -> Option<Action> {
         self.capturing
             .as_ref()
-            .is_some_and(|panel| panel.upgrade().is_some())
+            .filter(|(_, panel)| panel.upgrade().is_some())
+            .map(|(action, _)| *action)
     }
 
-    pub fn begin_capture(&mut self, panel: WeakEntity<Panel>, cx: &mut Context<Self>) {
-        self.capturing = Some(panel);
+    pub fn begin_capture(
+        &mut self,
+        action: Action,
+        panel: WeakEntity<Panel>,
+        cx: &mut Context<Self>,
+    ) {
+        self.capturing = Some((action, panel));
         self.error = None;
         cx.notify();
     }
@@ -327,16 +392,30 @@ impl Controller {
 
     /// Ends capture on success. On failure capture stays on so the user can try another combo.
     pub fn set_hotkey(&mut self, hotkey: HotKey, cx: &mut Context<Self>) {
-        match self.bind(hotkey) {
+        let Some(action) = self.capturing_action() else {
+            return;
+        };
+        match self.bind(action, Some(hotkey)) {
             Ok(()) => {
                 self.capturing = None;
                 self.error = None;
-                self.settings.hotkey = hotkey.into_string();
+                self.settings.hotkeys.set(action, Some(hotkey));
                 self.save();
                 self.sync_tray();
             }
             Err(err) => self.error = Some(format!("{err:#}").into()),
         }
+        cx.notify();
+    }
+
+    pub fn clear_hotkey(&mut self, action: Action, cx: &mut Context<Self>) {
+        if let Err(err) = self.bind(action, None) {
+            self.error = Some(format!("{err:#}").into());
+        }
+        self.capturing = None;
+        self.settings.hotkeys.set(action, None);
+        self.save();
+        self.sync_tray();
         cx.notify();
     }
 
@@ -354,9 +433,9 @@ impl Controller {
         cx.open_with_system(folder);
     }
 
-    fn bind(&mut self, hotkey: HotKey) -> anyhow::Result<()> {
-        match &mut self.binding {
-            Some(binding) => binding.set(hotkey),
+    fn bind(&mut self, action: Action, hotkey: Option<HotKey>) -> anyhow::Result<()> {
+        match &mut self.bindings {
+            Some(bindings) => bindings.set(action, hotkey),
             None => Ok(()),
         }
     }
@@ -370,17 +449,21 @@ impl Controller {
     fn sync_tray(&mut self) {
         #[cfg(windows)]
         {
-            let recording = self.is_recording();
-            let tooltip = if recording {
-                format!("Earshot: recording {}", format_elapsed(self.elapsed()))
+            use crate::tray::State;
+            let elapsed = format_elapsed(self.elapsed());
+            let (state, tooltip) = if self.is_paused() {
+                (State::Paused, format!("Earshot: paused at {elapsed}"))
+            } else if self.is_recording() {
+                (State::Recording, format!("Earshot: recording {elapsed}"))
             } else {
-                match self.hotkey_label() {
+                let tooltip = match self.hotkey_label(Action::Record) {
                     Some(label) => format!("Earshot: {label} to record"),
                     None => "Earshot".to_string(),
-                }
+                };
+                (State::Idle, tooltip)
             };
             if let Some(tray) = &mut self.tray {
-                tray.update(recording, &tooltip);
+                tray.update(state, &tooltip);
             }
         }
     }

@@ -9,6 +9,7 @@ use crate::assets::icons;
 use crate::capture::encode::{
     BitDepth, Channels, Format, MP3_BITRATES, OGG_QUALITIES, Output, SampleRate,
 };
+use crate::hotkey::Action;
 use crate::theme::{Accent, Backdrop, Mode, Theme};
 
 impl Panel {
@@ -33,8 +34,8 @@ impl Panel {
             .child(self.general(c, theme, cx))
             .child(section("Output", theme))
             .child(self.output(c, theme, cx))
-            .child(section("Hotkey", theme))
-            .child(self.hotkey(c, theme, cx))
+            .child(section("Hotkeys", theme))
+            .child(self.hotkeys(c, theme, cx))
             .child(section("Appearance", theme))
             .child(self.appearance(c, theme, cx))
             .children(
@@ -222,24 +223,53 @@ impl Panel {
             .child(row("Channels", channels, theme))
     }
 
-    fn hotkey(&self, c: &Controller, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
-        let capturing = c.is_capturing();
-        let text: SharedString = if capturing {
-            "Press keys… (Esc cancels)".into()
-        } else {
-            c.hotkey_label().unwrap_or_else(|| "Not set".into()).into()
-        };
-        let pill = button("hotkey", text, theme)
-            .border_1()
-            .border_color(if capturing {
-                theme.accent
+    fn hotkeys(&self, c: &Controller, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
+        let capturing = c.capturing_action();
+        let rows = Action::ALL.map(|action| {
+            let picking = capturing == Some(action);
+            let current = c.hotkey_label(action);
+            let text: SharedString = if picking {
+                "Press keys… (Esc cancels)".into()
             } else {
-                theme.border
-            })
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.toggle_capture(window, cx);
-            }));
-        card(theme).child(row("Start / stop recording", pill, theme))
+                current.clone().unwrap_or_else(|| "Not set".into()).into()
+            };
+            let pill = button(action_id(action, "set"), text, theme)
+                .border_1()
+                .border_color(if picking { theme.accent } else { theme.border })
+                .when(current.is_none() && !picking, |this| {
+                    this.text_color(theme.muted)
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.toggle_capture(action, window, cx);
+                }));
+            let clear = (current.is_some() && !picking).then(|| {
+                icon_button(action_id(action, "clear"), icons::X, theme).on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        this.controller
+                            .update(cx, |c, cx| c.clear_hotkey(action, cx));
+                    },
+                ))
+            });
+            row(
+                action.label(),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(pill)
+                    .children(clear),
+                theme,
+            )
+        });
+
+        let mut card = card(theme);
+        for (index, row) in rows.into_iter().enumerate() {
+            if index > 0 {
+                card = card.child(divider(theme));
+            }
+            card = card.child(row);
+        }
+        card
     }
 
     fn appearance(&self, c: &Controller, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
@@ -323,14 +353,14 @@ impl Panel {
             .child(row("Accent", swatches, theme))
     }
 
-    fn toggle_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_capture(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         let panel = cx.entity().downgrade();
         self.focus.focus(window, cx);
         self.controller.update(cx, |c, cx| {
-            if c.is_capturing() {
+            if c.capturing_action() == Some(action) {
                 c.cancel_capture(cx);
             } else {
-                c.begin_capture(panel, cx);
+                c.begin_capture(action, panel, cx);
             }
         });
     }
@@ -356,4 +386,8 @@ impl Panel {
         })
         .detach();
     }
+}
+
+fn action_id(action: Action, part: &'static str) -> SharedString {
+    format!("hotkey-{action:?}-{part}").into()
 }

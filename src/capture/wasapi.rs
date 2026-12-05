@@ -81,12 +81,16 @@ pub fn run(
         }
         last_iteration = now;
 
+        let paused = stats.is_paused();
         let drained = loop {
             let packet = match stream.next_packet() {
                 Ok(Some(packet)) => packet,
                 Ok(None) => break Ok(()),
                 Err(err) => break Err(err),
             };
+            if paused {
+                continue;
+            }
             // Some drivers send zero or junk without flagging it. Trust only plausible stamps.
             let start = (!packet.info.flags.timestamp_error
                 && packet.info.timestamp.abs_diff(now) < MAX_STAMP_SKEW_HNS)
@@ -104,6 +108,10 @@ pub fn run(
             stats.report_peak(samples.iter().fold(0.0, |peak, s| s.abs().max(peak)));
             sink.write(&samples)?;
         };
+        // Leave the paused stretch out of the file instead of padding it.
+        if paused {
+            timeline.skip_to(now);
+        }
 
         let reopen = match drained {
             Err(err) => {

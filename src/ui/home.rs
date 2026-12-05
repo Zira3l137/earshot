@@ -6,10 +6,11 @@ use gpui::{
 };
 
 use super::Panel;
-use super::widgets::{Item, button, card, divider, dropdown, icon, row};
+use super::widgets::{Item, button, card, divider, dropdown, icon, icon_button, row};
 use crate::app::{Controller, format_elapsed};
 use crate::assets::icons;
 use crate::capture::{AppChoice, DeviceChoice, Flow};
+use crate::hotkey::Action;
 use crate::theme::Theme;
 
 pub(super) const DEVICE_MENU: &str = "device";
@@ -41,6 +42,7 @@ impl Panel {
 
     fn header(&self, c: &Controller, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let recording = c.is_recording();
+        let paused = c.is_paused();
         let saving = c.is_saving();
         let accent = theme.accent;
         let accent_hover = theme.accent_hover;
@@ -61,29 +63,49 @@ impl Panel {
             .items_center()
             .justify_center()
             .child(if recording {
-                div().size(px(18.)).rounded(px(4.)).bg(accent)
+                icon(icons::STOP, 26., accent).into_any_element()
             } else {
-                div().size(px(20.)).rounded_full().bg(theme.on_accent)
+                div()
+                    .size(px(20.))
+                    .rounded_full()
+                    .bg(theme.on_accent)
+                    .into_any_element()
             })
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.controller.update(cx, |c, cx| c.toggle(cx));
             }));
 
         let time: SharedString = if recording {
+            // Recording time, frozen while paused.
             format_elapsed(c.elapsed()).into()
         } else {
             "Ready".into()
         };
         let status: SharedString = if saving {
             "Saving…".into()
+        } else if paused {
+            format!("Paused · {}", c.recording_label).into()
         } else if recording {
             format!("Recording {}", c.recording_label).into()
         } else {
-            match c.hotkey_label() {
+            match c.hotkey_label(Action::Record) {
                 Some(label) => format!("Press {label} or click to record").into(),
                 None => "Click to record".into(),
             }
         };
+        let pause = (recording && !saving).then(|| {
+            icon_button(
+                "pause",
+                if paused { icons::PLAY } else { icons::PAUSE },
+                theme,
+            )
+            .size(px(34.))
+            .rounded_full()
+            .bg(theme.raised)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.controller.update(cx, |c, cx| c.toggle_pause(cx));
+            }))
+        });
 
         div()
             .flex()
@@ -111,13 +133,14 @@ impl Panel {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(theme.muted)
+                            .text_color(if paused { theme.warning } else { theme.muted })
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .child(status),
                     )
                     .child(meter(c.level, recording, theme)),
             )
+            .children(pause)
     }
 
     fn capture_card(&self, c: &Controller, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
