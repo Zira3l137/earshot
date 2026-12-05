@@ -1,0 +1,252 @@
+//! The window: a custom title bar over the home page or the settings page.
+
+mod home;
+mod settings;
+mod widgets;
+
+use gpui::{
+    Context, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Subscription, Window,
+    WindowControlArea, anchored, deferred, div, img, point, prelude::*, px,
+};
+
+use crate::app::Controller;
+use crate::assets::{self, icons};
+use crate::hotkey::Combo;
+use crate::theme::{Backdrop, Theme};
+use widgets::icon;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Home,
+    Settings,
+}
+
+pub struct Panel {
+    controller: Entity<Controller>,
+    focus: FocusHandle,
+    page: Page,
+    /// The dropdown whose menu is open.
+    menu: Option<&'static str>,
+    /// The backdrop last handed to the window, so it's only set on change.
+    backdrop: Option<Backdrop>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Panel {
+    pub fn new(
+        controller: Entity<Controller>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let subscriptions = vec![
+            cx.observe(&controller, |_, _, cx| cx.notify()),
+            cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
+        ];
+        Self {
+            controller,
+            focus,
+            page: Page::Home,
+            menu: None,
+            backdrop: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn open_menu(&self) -> Option<&'static str> {
+        self.menu
+    }
+
+    pub fn toggle_menu(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        self.menu = if self.menu == Some(id) {
+            None
+        } else {
+            Some(id)
+        };
+        cx.notify();
+    }
+
+    pub fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        self.menu = None;
+        self.controller.update(cx, |c, cx| c.cancel_capture(cx));
+        cx.notify();
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        let bare = !(modifiers.control || modifiers.alt || modifiers.shift || modifiers.platform);
+        let capturing = self.controller.read(cx).is_capturing();
+
+        if !capturing {
+            if bare && keystroke.key == "escape" && self.menu.is_some() {
+                cx.stop_propagation();
+                self.close_menu(cx);
+            } else if bare && keystroke.key == "space" && !event.is_held && self.page == Page::Home
+            {
+                cx.stop_propagation();
+                self.controller.update(cx, |c, cx| c.toggle(cx));
+            }
+            return;
+        }
+
+        cx.stop_propagation();
+        if bare && keystroke.key == "escape" {
+            self.controller.update(cx, |c, cx| c.cancel_capture(cx));
+            return;
+        }
+        let combo = Combo {
+            control: modifiers.control,
+            alt: modifiers.alt,
+            shift: modifiers.shift,
+            win: modifiers.platform,
+            key: &keystroke.key,
+        };
+        match combo.to_hotkey() {
+            Ok(hotkey) => self.controller.update(cx, |c, cx| c.set_hotkey(hotkey, cx)),
+            Err(rejected) => self
+                .controller
+                .update(cx, |c, cx| c.show_error(rejected.message(), cx)),
+        }
+    }
+
+    fn titlebar(&self, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
+        let on_settings = self.page == Page::Settings;
+        let hover = theme.raised_hover;
+        let caption = |id: &'static str, path: &'static str, area: WindowControlArea| {
+            div()
+                .id(id)
+                .w(px(46.))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .window_control_area(area)
+                .child(icon(path, 10., theme.text))
+        };
+
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(36.))
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pl_3()
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(img(assets::ICON).size(px(16.)))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted)
+                            .child(if on_settings {
+                                "Earshot · Settings"
+                            } else {
+                                "Earshot"
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("page")
+                    .w(px(40.))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .child(icon(
+                        if on_settings {
+                            icons::BACK
+                        } else {
+                            icons::SETTINGS
+                        },
+                        14.,
+                        theme.text,
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_page(
+                            if on_settings {
+                                Page::Home
+                            } else {
+                                Page::Settings
+                            },
+                            cx,
+                        );
+                    })),
+            )
+            .child(
+                caption("minimize", icons::MINIMIZE, WindowControlArea::Min)
+                    .hover(move |style| style.bg(hover)),
+            )
+            .child(
+                caption("close", icons::CLOSE, WindowControlArea::Close)
+                    .hover(|style| style.bg(gpui::rgb(0xc42b1c)).text_color(gpui::white())),
+            )
+    }
+
+    /// Clicks anywhere outside an open menu close it.
+    fn menu_backdrop(&self, window: &Window, cx: &Context<Self>) -> Option<impl IntoElement> {
+        self.menu?;
+        let size = window.viewport_size();
+        Some(
+            deferred(
+                anchored().position(point(px(0.), px(0.))).child(
+                    div()
+                        .id("menu-backdrop")
+                        .occlude()
+                        .w(size.width)
+                        .h(size.height)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _: &MouseDownEvent, _, cx| this.close_menu(cx)),
+                        ),
+                ),
+            )
+            .with_priority(1),
+        )
+    }
+}
+
+impl Render for Panel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let appearance = self.controller.read(cx).settings.appearance;
+        let theme = Theme::new(appearance, window.appearance());
+        if self.backdrop != Some(appearance.backdrop) {
+            self.backdrop = Some(appearance.backdrop);
+            window.set_background_appearance(appearance.backdrop.window_background());
+        }
+
+        let page = match self.page {
+            Page::Home => self.home(&theme, cx).into_any_element(),
+            Page::Settings => self.settings(&theme, window, cx).into_any_element(),
+        };
+
+        div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.background)
+            .text_color(theme.text)
+            .text_sm()
+            .child(self.titlebar(&theme, cx))
+            .child(div().flex_1().min_h_0().flex().flex_col().child(page))
+            .children(self.menu_backdrop(window, cx))
+    }
+}

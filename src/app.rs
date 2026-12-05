@@ -15,6 +15,7 @@ use crate::capture::{self, Recording, Source};
 use crate::hotkey::{self, Binding};
 use crate::platform;
 use crate::settings::Settings;
+use crate::theme::Appearance;
 use crate::ui::Panel;
 
 const TICK: Duration = Duration::from_millis(50);
@@ -226,6 +227,12 @@ impl Controller {
         cx.notify();
     }
 
+    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        self.settings.appearance = appearance;
+        self.save();
+        cx.notify();
+    }
+
     pub fn set_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
         self.settings.folder = folder;
         self.save();
@@ -340,13 +347,17 @@ pub fn show_window(cx: &mut App) {
     }
 
     let controller = Controller::global(cx);
-    let bounds = Bounds::centered(None, size(px(380.), px(380.)), cx);
+    let backdrop = controller.read(cx).settings.appearance.backdrop;
+    let bounds = Bounds::centered(None, size(px(400.), px(440.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        // The title bar is drawn by `Panel`.
         titlebar: Some(TitlebarOptions {
             title: Some("Earshot".into()),
+            appears_transparent: true,
             ..Default::default()
         }),
+        window_background: backdrop.window_background(),
         is_resizable: false,
         app_id: Some("Earshot".into()),
         ..Default::default()

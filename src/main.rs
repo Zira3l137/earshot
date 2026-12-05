@@ -5,12 +5,14 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod app;
+mod assets;
 mod capture;
 mod hotkey;
 #[cfg(windows)]
 mod instance;
 mod platform;
 mod settings;
+mod theme;
 #[cfg(windows)]
 mod tray;
 mod ui;
@@ -38,7 +40,9 @@ fn main() {
     }
 
     // GPUI quits on Windows when the last window closes. Earshot lives in the tray.
-    let application = gpui_platform::application().with_quit_mode(QuitMode::Explicit);
+    let application = gpui_platform::application()
+        .with_quit_mode(QuitMode::Explicit)
+        .with_assets(assets::Assets);
     application.run(move |cx: &mut App| {
         let controller = cx.new(|_| Controller::new(commands));
         cx.set_global(Shared(controller.clone()));

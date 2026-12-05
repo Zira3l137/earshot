@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::capture::Source;
 use crate::hotkey;
+use crate::theme::Appearance;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -15,6 +16,7 @@ pub struct Settings {
     pub folder: PathBuf,
     /// The close button hides the window instead of quitting.
     pub close_to_tray: bool,
+    pub appearance: Appearance,
 }
 
 impl Default for Settings {
@@ -27,6 +29,7 @@ impl Default for Settings {
             hotkey: hotkey::DEFAULT.into(),
             folder: music.join("Earshot"),
             close_to_tray: true,
+            appearance: Appearance::default(),
         }
     }
 }
