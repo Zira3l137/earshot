@@ -7,6 +7,7 @@
 mod app;
 mod assets;
 mod capture;
+mod edit;
 mod hotkey;
 #[cfg(windows)]
 mod instance;

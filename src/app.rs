@@ -493,7 +493,8 @@ pub fn show_window(cx: &mut App) {
 
     let controller = Controller::global(cx);
     let backdrop = controller.read(cx).settings.appearance.backdrop;
-    let bounds = Bounds::centered(None, size(px(400.), px(440.)), cx);
+    let (width, height) = crate::ui::HOME_SIZE;
+    let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         // The title bar is drawn by `Panel`.

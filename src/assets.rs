@@ -16,6 +16,7 @@ pub mod icons {
     pub const MINIMIZE: &str = "icons/minimize.svg";
     pub const PAUSE: &str = "icons/pause.svg";
     pub const PLAY: &str = "icons/play.svg";
+    pub const SCISSORS: &str = "icons/scissors.svg";
     pub const SETTINGS: &str = "icons/settings.svg";
     pub const STOP: &str = "icons/stop.svg";
     pub const X: &str = "icons/x.svg";
@@ -37,6 +38,7 @@ const FILES: &[(&str, &[u8])] = embedded![
     "icons/minimize.svg",
     "icons/pause.svg",
     "icons/play.svg",
+    "icons/scissors.svg",
     "icons/settings.svg",
     "icons/stop.svg",
     "icons/x.svg",
@@ -78,6 +80,7 @@ mod tests {
             MINIMIZE,
             PAUSE,
             PLAY,
+            SCISSORS,
             SETTINGS,
             STOP,
             X,
