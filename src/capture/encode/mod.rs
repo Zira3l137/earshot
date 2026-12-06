@@ -340,6 +340,8 @@ mod tests {
                     bytes[22], bytes[23], bytes[24], bytes[25],
                 ]));
             assert_eq!(total, 52_800);
+            // Fixed block size, even though the last frame is shorter.
+            assert_eq!(bytes[8..12], [0x10, 0x00, 0x10, 0x00]);
         }
     }
 

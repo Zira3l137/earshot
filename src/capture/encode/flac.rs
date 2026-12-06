@@ -111,6 +111,12 @@ impl Encoder for Flac {
         if tail > 0 {
             self.encode_pending(tail)?;
         }
+        // update_frame_info lowers the minimum block size to the short last
+        // frame. FLAC excludes the last frame from that minimum, and readers
+        // such as Symphonia treat min != max as a variable-size stream.
+        self.info
+            .set_block_sizes(BLOCK, BLOCK)
+            .map_err(|err| anyhow!("can't write the FLAC header: {err}"))?;
         // Same size as the placeholder, so it overwrites it exactly.
         self.sink.clear();
         write_header(&self.info, &mut self.sink)?;
