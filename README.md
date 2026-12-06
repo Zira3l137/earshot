@@ -9,6 +9,7 @@ Tray-resident audio recorder for Windows. Press a hotkey, get the audio.
 - **Record anything you hear**: a playback device (loopback), a microphone, or **one app** on its own.
 - **Global hotkeys** for start/stop, pause/resume and stop, each assignable in settings. F-keys work alone.
 - **Output formats**: WAV (16/24-bit, 32-bit float), FLAC (16/24-bit), MP3 (128–320 kbit/s), Ogg Vorbis. Pick the sample rate and stereo or mono.
+- **Cut recordings right away.** Open the last recording, or drop any WAV, FLAC, MP3 or Ogg file on the window, select on the waveform, keep or delete the selection, listen, and save over it or as a copy.
 - **Lives in the tray.** Left-click opens the window, right-click shows the menu. The close button hides to the tray (you can turn that off).
 - **Looks at home on Windows 11**: custom title bar, Mica or Mica Alt backdrop, light/dark theme and an accent color.
 
@@ -31,6 +32,8 @@ Requirements:
 | Stop recording | not set |
 
 Files are named `Earshot YYYY-MM-DD HH-MM-SS.<ext>` and saved to `Music\Earshot` unless you choose another folder. With the window focused, Space starts and stops recording.
+
+To cut a file, click **Edit** on the last recording, use the scissors button in the title bar, or drop a file on the window. Drag on the waveform to select; Space plays, Delete cuts, Ctrl+Z undoes.
 
 Run `Earshot.exe --hidden` to start in the tray only, e.g. from the Startup folder.
 
@@ -73,6 +76,8 @@ CI runs `cargo fmt --check`, `cargo clippy -D warnings` and `cargo test` on ever
 | `src/capture/process.rs` | Finding apps by executable name |
 | `src/capture/timeline.rs` | Gap padding against packet timestamps |
 | `src/capture/encode/` | WAV, FLAC, MP3 and Ogg Vorbis encoders |
+| `src/edit/` | Editor core: decoding, the edit list, playback, saving |
+| `src/ui/editor.rs` | The editor page and its waveform |
 | `assets/` | Icon, banner, tray and UI icons |
 
 New to Win32? See [`docs/windows-guide.md`](docs/windows-guide.md).

@@ -184,6 +184,39 @@ The app list in the dropdown comes from **audio sessions**: every process that o
 
 Pausing doesn't stop the stream. Packets keep arriving and are dropped, so the device buffer never overflows. Each loop turn while paused also moves the timeline to "now" (`skip_to`), so on resume the next packet lands right after the last one and the pause leaves no silence behind.
 
+## Problem 11: playing sound back
+
+The editor plays through the same API that records, in the other direction. Recording *reads* packets out of a device buffer; playback *writes* them in.
+
+```rust
+// edit/playback.rs
+client.initialize_client(&format, Direction::Render, mode, None)?;
+let render = client.get_audiorenderclient()?;
+```
+
+The device buffer holds 100 ms. Each time Windows signals the event, the thread asks how much room there is (`get_available_space_in_frames`), copies that much of the edit into it (`write_to_device`), and sleeps again.
+
+Two details:
+
+- **Start after filling.** `start_stream` comes after the first write. Started empty, the device would play a moment of silence first.
+- **The playhead lags the writes.** Audio written isn't audio heard: up to 100 ms still sits in the buffer. `get_current_padding` says how much, so the playhead is "frames written minus frames still queued".
+
+As with recording, `autoconvert` lets Windows convert the file's rate and channels to whatever the speakers use.
+
+## Problem 12: files dropped from Explorer
+
+Dragging a file from Explorer is a conversation between two programs. Windows calls it **OLE drag and drop**: the window being dragged over must register as a *drop target*, and Windows then calls it as the drag enters, moves, and drops.
+
+GPUI registers every window as a drop target and turns those calls into ordinary element events, so the panel only declares what to do:
+
+```rust
+// ui/mod.rs
+.drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(drop_highlight))
+.on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| { /* open the first file */ }))
+```
+
+`ExternalPaths` is GPUI's name for "files from another program". The outline lights up while one hovers, and the first dropped file opens in the editor.
+
 ## One hotkey press, start to finish
 
 1. You press Ctrl+Alt+R in some game.
