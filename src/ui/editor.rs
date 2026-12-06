@@ -313,7 +313,9 @@ impl Panel {
     pub(super) fn editor_page(&self, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let editor = self.editor.read(cx);
         let content = match &editor.load {
-            Load::Empty => self.editor_message("Open an audio file to cut it.", None, theme, cx),
+            Load::Empty => {
+                self.editor_message("Drop an audio file here, or open one.", None, theme, cx)
+            }
             Load::Loading(path) => self.editor_message(
                 format!("Opening {}…", edit::file_name(path)),
                 None,

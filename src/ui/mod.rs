@@ -8,8 +8,9 @@ mod widgets;
 use std::path::PathBuf;
 
 use gpui::{
-    Context, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Subscription, Window,
-    WindowControlArea, anchored, deferred, div, img, point, prelude::*, px, size,
+    Context, Entity, ExternalPaths, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
+    Subscription, Window, WindowControlArea, anchored, deferred, div, img, point, prelude::*, px,
+    size,
 };
 
 use crate::app::Controller;
@@ -294,6 +295,7 @@ impl Render for Panel {
             Page::Editor => self.editor_page(&theme, cx).into_any_element(),
             Page::Settings => self.settings(&theme, window, cx).into_any_element(),
         };
+        let drop_highlight = theme.accent;
 
         div()
             .track_focus(&self.focus)
@@ -304,6 +306,15 @@ impl Render for Panel {
             .bg(theme.background)
             .text_color(theme.text)
             .text_sm()
+            .border_1()
+            .border_color(gpui::transparent_black())
+            // Dropping an audio file anywhere opens it in the editor.
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(drop_highlight))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                if let Some(path) = paths.paths().first() {
+                    this.open_editor(Some(path.clone()), window, cx);
+                }
+            }))
             .child(self.titlebar(&theme, cx))
             .child(div().flex_1().min_h_0().flex().flex_col().child(page))
             .children(self.menu_backdrop(window, cx))
