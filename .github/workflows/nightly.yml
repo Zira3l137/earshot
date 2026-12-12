@@ -41,7 +41,7 @@ jobs:
     if: needs.changes.outputs.build == 'true'
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
